@@ -31,6 +31,10 @@ export default function ReceiptModal({ sale, onClose }: { sale: Sale; onClose: (
   const info = lines.find((l) => l.desconto_info)?.desconto_info
   const total = lines.reduce((s, l) => s + l.preco, 0)
   const itens = lines.reduce((s, l) => s + l.quantidade, 0)
+  const pagamentos = sale.pagamentos ?? []
+  const pago = Math.round(pagamentos.reduce((s, p) => s + p.valor, 0) * 100) / 100
+  const emFalta = Math.max(0, Math.round((total - pago) * 100) / 100)
+  const isComanda = Boolean(sale.comanda_numero || sale.comanda_id)
 
   return (
     <div className="modal-backdrop receipt-backdrop" onClick={onClose}>
@@ -44,6 +48,7 @@ export default function ReceiptModal({ sale, onClose }: { sale: Sale; onClose: (
           <div className="receipt-sep" />
           <dl>
             <dt>Data</dt><dd>{fmt(sale.data)}</dd>
+            {sale.comanda_numero ? <><dt>Comanda</dt><dd>#{String(sale.comanda_numero).padStart(2, '0')}</dd></> : null}
             {sale.nome && <><dt>Cliente</dt><dd>{sale.nome}</dd></>}
             {sale.nucleo && <><dt>Núcleo</dt><dd>{sale.nucleo}</dd></>}
             {sale.atividade && <><dt>Atividade</dt><dd>{sale.atividade}</dd></>}
@@ -75,6 +80,23 @@ export default function ReceiptModal({ sale, onClose }: { sale: Sale; onClose: (
               <tr className="receipt-total"><td>TOTAL</td><td className="num">{formatEuro(total)}</td></tr>
             </tbody>
           </table>
+          {isComanda && (pagamentos.length > 0 || emFalta > 0) && (
+            <>
+              <div className="receipt-sep" />
+              <table className="receipt-payments">
+                <tbody>
+                  {pagamentos.map((p) => (
+                    <tr key={p.id}>
+                      <td>{fmt(p.data)} · {p.metodo}</td>
+                      <td className="num">{formatEuro(p.valor)}</td>
+                    </tr>
+                  ))}
+                  <tr><td>PAGO</td><td className="num">{formatEuro(pago)}</td></tr>
+                  <tr><td>EM FALTA</td><td className="num">{formatEuro(emFalta)}</td></tr>
+                </tbody>
+              </table>
+            </>
+          )}
           {sale.observacao && (
             <>
               <div className="receipt-sep" />

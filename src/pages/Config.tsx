@@ -47,7 +47,7 @@ export default function Config() {
   // chamada só depois da confirmação com senha (PasswordConfirmModal)
   async function wipe(what: 'vendas' | 'tudo') {
     await wipeData(what)
-    toast(what === 'vendas' ? 'Todas as vendas foram apagadas.' : 'Todos os dados foram apagados.')
+    toast(what === 'vendas' ? 'Todas as vendas e comandas foram apagadas.' : 'Todos os dados foram apagados.')
     setWiping(null)
   }
 
@@ -105,8 +105,8 @@ export default function Config() {
           onConfirm={() => wipe(wiping)}
         >
           {wiping === 'vendas'
-            ? <p>Todas as vendas registadas neste aparelho vão ser apagadas. O stock <strong>não</strong> é reposto.</p>
-            : <p>Produtos, vendas e núcleos deste aparelho vão ser apagados.</p>}
+            ? <p>Todas as vendas e comandas registadas neste aparelho vão ser apagadas. O stock <strong>não</strong> é reposto.</p>
+            : <p>Produtos, vendas, comandas e núcleos deste aparelho vão ser apagados.</p>}
           <p className="muted small">Esta ação não se pode desfazer. Sugestão: descarrega primeiro um backup.</p>
         </PasswordConfirmModal>
       )}

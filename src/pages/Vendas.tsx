@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '../db/useDb.ts'
-import { listTransactions, cancelSale } from '../db/repo.ts'
+import { listTransactions, cancelSale, listComandas, cancelComanda, listComandasPendentes } from '../db/repo.ts'
 import { toCsv, ptNumber, downloadFile, type CsvColumn } from '../lib/csv.ts'
 import { formatEuro, promoCodeLabel } from '../lib/pricing.ts'
 import { useToast } from '../components/Toast.tsx'
 import { useConfirm } from '../components/ConfirmProvider.tsx'
 import ReceiptModal from '../components/ReceiptModal.tsx'
+import PaymentModal from '../components/PaymentModal.tsx'
 import TrashIcon from '../components/TrashIcon.tsx'
+import { errorMessage } from '../lib/errors.ts'
 import type { Sale, Transaction } from '../types.ts'
 
 const today = () => new Date().toLocaleDateString('sv-SE') // YYYY-MM-DD local
@@ -42,15 +44,20 @@ export const EXPORT_COLUMNS: CsvColumn<Transaction>[] = [
   { header: 'SKU', value: 'sku' },
   { header: 'SKU PAI', value: 'sku_pai' },
   { header: 'COR', value: 'cor' },
+  { header: 'COMANDA', value: (t) => (t.comanda_numero ? String(t.comanda_numero) : '') },
 ]
 
 export default function Vendas() {
   const [receipt, setReceipt] = useState<Sale | null>(null) // venda cujo recibo está aberto
+  const [payment, setPayment] = useState<{ comandaId: string; emFalta: number } | null>(null)
   const toast = useToast()
   const confirm = useConfirm()
   const [from, setFrom] = useState(today)
   const [to, setTo] = useState(today)
   const rowsAll = useQuery(() => listTransactions(from, to), [from, to])
+  const comandas = useQuery(listComandas)
+  const pendentes = useQuery(listComandasPendentes)
+  const comandasById = useMemo(() => new Map(comandas.map((c) => [c.id, c])), [comandas])
   const [ativ, setAtiv] = useState('') // filtro por atividade ('' = todas)
   const atividades = useMemo(() => [...new Set(rowsAll.map((t) => t.atividade).filter(Boolean))].sort(), [rowsAll])
   const rows = useMemo(() => (ativ ? rowsAll.filter((t) => t.atividade === ativ) : rowsAll), [rowsAll, ativ])
@@ -58,15 +65,26 @@ export default function Vendas() {
   const sales = useMemo(() => {
     const map = new Map<string, Sale>()
     for (const t of rows) {
-      if (!map.has(t.venda_id)) map.set(t.venda_id, { id: t.venda_id, data: t.data, nome: t.nome, nucleo: t.nucleo, responsavel: t.responsavel, atividade: t.atividade, observacao: t.observacao, lines: [], total: 0, descontoVenda: 0, descontoInfo: '' })
+      if (!map.has(t.venda_id)) map.set(t.venda_id, { id: t.venda_id, data: t.data, nome: t.nome, nucleo: t.nucleo, responsavel: t.responsavel, atividade: t.atividade, observacao: t.observacao, lines: [], total: 0, descontoVenda: 0, descontoInfo: '', comanda_id: t.comanda_id || undefined, comanda_numero: t.comanda_numero || undefined })
       const s = map.get(t.venda_id)!
       s.lines.push(t)
       s.total += t.preco
       s.descontoVenda = (s.descontoVenda || 0) + (t.desconto_venda || 0)
       s.descontoInfo = t.desconto_info || s.descontoInfo
     }
+    for (const s of map.values()) {
+      const c = s.comanda_id ? comandasById.get(s.comanda_id) : undefined
+      if (c) s.pagamentos = c.pagamentos.map((p) => ({ ...p }))
+    }
     return [...map.values()]
-  }, [rows])
+  }, [rows, comandasById])
+
+  const saldo = (s: Sale) => {
+    if (!s.comanda_id && !s.comanda_numero) return null
+    const pago = Math.round((s.pagamentos ?? []).reduce((sum, p) => sum + p.valor, 0) * 100) / 100
+    const emFalta = Math.max(0, Math.round((s.total - pago) * 100) / 100)
+    return { pago, emFalta }
+  }
 
   const summary = useMemo(() => {
     const total = rows.reduce((s, t) => s + t.preco, 0)
@@ -84,15 +102,21 @@ export default function Vendas() {
   }
 
   async function cancel(s: Sale) {
+    const pags = s.pagamentos?.length ?? 0
     const ok = await confirm({
       title: 'Anular venda?',
-      message: `Venda de ${fmtTime(s.data)} (${formatEuro(s.total)}). O stock é reposto.`,
+      message: `Venda de ${fmtTime(s.data)} (${formatEuro(s.total)}). O stock é reposto.${pags ? ` Atenção: existem ${pags} pagamento(s) registado(s) nesta comanda.` : ''}`,
       confirmLabel: 'Anular venda',
       danger: true,
     })
     if (!ok) return
-    await cancelSale(s.id)
-    toast('Venda anulada e stock reposto.')
+    try {
+      if (s.comanda_id || s.comanda_numero) await cancelComanda(s.comanda_id ?? s.id)
+      else await cancelSale(s.id)
+      toast('Venda anulada e stock reposto.')
+    } catch (e) {
+      toast(errorMessage(e), 'error')
+    }
   }
 
   return (
@@ -127,35 +151,69 @@ export default function Vendas() {
         )}
       </section>
 
+      {pendentes.length > 0 && (
+        <section className="panel pendentes-panel">
+          <h2>Comandas com valor em falta</h2>
+          <ul className="pendentes-list">
+            {pendentes.map((p) => (
+              <li key={p.id}>
+                <span className="chip">Comanda #{String(p.numero).padStart(2, '0')}</span>
+                <strong>{p.pessoa}</strong>
+                {p.nucleo && <span className="chip">{p.nucleo}</span>}
+                {p.fechada_em && <span className="muted">{fmtDateTime(p.fechada_em)}</span>}
+                <span className="muted grow">total {formatEuro(p.total)} · pago {formatEuro(p.pago)}</span>
+                <strong className="falta">em falta {formatEuro(p.emFalta)}</strong>
+                <button className="small primary" onClick={() => setPayment({ comandaId: p.id, emFalta: p.emFalta })}>Registar pagamento</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <section className="panel">
         {!sales.length && <p className="muted">Sem vendas neste período.</p>}
-        {sales.map((s) => (
-          <div key={s.id} className="sale">
-            <div className="sale-head">
-              <span><strong>{from === to ? fmtTime(s.data) : fmtDateTime(s.data)}</strong></span>
-              <span>{s.nome || <span className="muted">sem nome</span>}</span>
-              <span className="chip">{s.nucleo}</span>
-              {s.atividade && <span className="chip atividade-chip">{s.atividade}</span>}
-              <span className="muted">resp. {s.responsavel}</span>
-              {s.descontoVenda > 0 && <span className="badge">desconto {s.descontoInfo} −{formatEuro(s.descontoVenda)}</span>}
-              <strong className="grow num">{formatEuro(s.total)}</strong>
-              <button className="small" onClick={() => setReceipt(s)}>Recibo</button>
-              <button className="danger small with-icon" onClick={() => cancel(s)}><TrashIcon size={14} />Anular</button>
+        {sales.map((s) => {
+          const sal = saldo(s)
+          return (
+            <div key={s.id} className="sale">
+              <div className="sale-head">
+                <span><strong>{from === to ? fmtTime(s.data) : fmtDateTime(s.data)}</strong></span>
+                {s.comanda_numero && <span className="chip">Comanda #{String(s.comanda_numero).padStart(2, '0')}</span>}
+                <span>{s.nome || <span className="muted">sem nome</span>}</span>
+                {s.nucleo && <span className="chip">{s.nucleo}</span>}
+                {s.atividade && <span className="chip atividade-chip">{s.atividade}</span>}
+                <span className="muted">resp. {s.responsavel}</span>
+                {s.descontoVenda > 0 && <span className="badge">desconto {s.descontoInfo} −{formatEuro(s.descontoVenda)}</span>}
+                {sal && sal.pago > 0 && <span className="chip">pago {formatEuro(sal.pago)}</span>}
+                {sal && sal.emFalta > 0 && <span className="badge warn">em falta {formatEuro(sal.emFalta)}</span>}
+                {sal && sal.emFalta <= 0 && <span className="badge">paga</span>}
+                <strong className="grow num">{formatEuro(s.total)}</strong>
+                {sal && sal.emFalta > 0 && <button className="small" onClick={() => setPayment({ comandaId: s.comanda_id ?? s.id, emFalta: sal.emFalta })}>Pagamento</button>}
+                <button className="small" onClick={() => setReceipt(s)}>Recibo</button>
+                <button className="danger small with-icon" onClick={() => cancel(s)}><TrashIcon size={14} />Anular</button>
+              </div>
+              {s.observacao && <p className="sale-obs">Obs.: {s.observacao}</p>}
+              <ul>
+                {s.lines.map((l) => (
+                  <li key={l.id}>
+                    {l.quantidade}× {l.nome_produto} {l.tamanho && <span className="muted">({l.tamanho})</span>}
+                    {l.desconto > 0 && <span className="badge">{promoCodeLabel(l.promocao) || 'promo'} −{formatEuro(l.desconto)}</span>}
+                    <span className="num">{formatEuro(l.preco)}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
-            {s.observacao && <p className="sale-obs">Obs.: {s.observacao}</p>}
-            <ul>
-              {s.lines.map((l) => (
-                <li key={l.id}>
-                  {l.quantidade}× {l.nome_produto} {l.tamanho && <span className="muted">({l.tamanho})</span>}
-                  {l.desconto > 0 && <span className="badge">{promoCodeLabel(l.promocao) || 'promo'} −{formatEuro(l.desconto)}</span>}
-                  <span className="num">{formatEuro(l.preco)}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
+          )
+        })}
       </section>
       {receipt && <ReceiptModal sale={receipt} onClose={() => setReceipt(null)} />}
+      {payment && (
+        <PaymentModal
+          comandaId={payment.comandaId}
+          emFalta={payment.emFalta}
+          onClose={() => setPayment(null)}
+        />
+      )}
     </div>
   )
 }

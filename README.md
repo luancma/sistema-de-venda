@@ -59,10 +59,11 @@ Os núcleos podem ser criados diretamente no ecrã **Vender** (botão **+ Novo**
 1. **Produtos → Importar CSV** com o stock inicial (ver `sample/produtos-exemplo.csv`).
 2. **Núcleos**: no ecrã Vender, botão **+ Novo** (podes colar vários separados por vírgula).
 3. No topo, preenche **Atividade** (ex.: "Feira de outubro") e **Responsável** (o teu nome). Ficam guardados em cada venda.
-4. **Vender**: clica nos produtos, escolhe o núcleo (e opcionalmente o nome do comprador) e *Finalizar venda*.
-   O stock é descontado automaticamente.
-5. Fim do dia: **Vendas do dia → Exportar CSV** (podes filtrar por atividade). Uma venda errada pode ser *Anulada* (repõe o stock); **Recibo** mostra/imprime o comprovativo.
-6. Opcional: **Produtos → Exportar stock** gera o CSV com as quantidades que sobraram (pode ser importado no dia seguinte).
+4. **Vender**: abre uma **comanda por pessoa** (o núcleo é opcional). Podes ter várias comandas abertas ao mesmo tempo e trocar entre elas na barra de comandas. Cada artigo adicionado à comanda desconta logo o stock; alterar a quantidade ajusta o stock e remover o artigo repõe-no.
+   Na comanda podes aplicar desconto, registar **pagamentos parciais** (Dinheiro, MB Way, Cartão ou Outro) e consultar total, pago e em falta.
+5. **Fechar comanda**: gera a venda e o recibo. Podes fechar com valor em falta (com confirmação); pagamentos posteriores registam-se em **Vendas do dia** na comanda fechada. **Cancelar comanda** repõe o stock (e avisa se já houver pagamentos).
+6. Fim do dia: **Vendas do dia → Exportar CSV** (podes filtrar por atividade). Uma venda errada pode ser *Anulada* (repõe o stock); **Recibo** mostra/imprime o comprovativo com os pagamentos e o valor em falta.
+7. Opcional: **Produtos → Exportar stock** gera o CSV com as quantidades que sobraram (pode ser importado no dia seguinte).
 
 ## CSV de produtos
 
@@ -113,9 +114,15 @@ LIV-CAP-01,LIV-CAP-01,As maravilhas do capitalismo...,—,Único,1,3,Livro,PORTU
 
 **Transação** (`transactions`) — uma linha por produto em cada venda:
 `id` (uuid), `nome_produto`, `nome` (comprador), `preco` (total da linha, já com promoção), `nucleo`, `responsavel` (o **Responsável**, quem está a usar a app; no CSV: `RESPONSAVEL`), `atividade` (campo **Atividade** do topo),
-mais campos de contexto: `venda_id` (agrupa o carrinho), `data`, `produto_id`, `sku`, `sku_pai`, `cor`, `tamanho`, `quantidade`,
+mais campos de contexto: `venda_id` (agrupa a venda/comanda), `data`, `produto_id`, `sku`, `sku_pai`, `cor`, `tamanho`, `quantidade`,
 `preco_unitario`, `desconto` (promoção do produto), `promocao`, `observacao` (texto livre; **obrigatória quando se vende acima do stock**),
-`desconto_venda` (parte desta linha do desconto dado no carrinho) e `desconto_info` (ex.: `10%`, `-5,00 €`, `novo total 40,00 €`).
+`desconto_venda` (parte desta linha do desconto dado na comanda) e `desconto_info` (ex.: `10%`, `-5,00 €`, `novo total 40,00 €`).
+As vendas feitas por comanda têm ainda `comanda_id` e `comanda_numero` (no CSV: coluna `COMANDA` no fim).
+
+**Comanda** (`comandas`) — consumo de uma pessoa, aberto durante o dia:
+`id` (uuid), `numero` (sequencial curto), `pessoa`, `nucleo` (pode ser vazio), `responsavel`, `atividade`, `observacao`, `status` (`aberta` / `fechada` / `cancelada`),
+`aberta_em`, `fechada_em`, `itens` (`produto_id`, `quantidade`, `adicionado_em`), `pagamentos` (`valor`, `metodo`, `data`, `responsavel`), `desconto_mode` e `desconto_valor`.
+O stock é descontado ao adicionar artigos a uma comanda aberta e reposto ao removê-los ou ao cancelar. Fechar uma comanda gera as linhas definitivas em `transactions`.
 
 ### Desconto no carrinho
 
@@ -147,7 +154,7 @@ Unidades que não completam um grupo pagam o `valor` normal. Os cálculos são f
 
 - Os dados ficam **no browser** onde a app foi aberta (mesmo endereço, ex. `localhost:4173`).
   Abrir noutro browser/porta = base de dados vazia.
-- **Configurações → Descarregar backup** gera um ficheiro `.json` (texto legível, com produtos, vendas e núcleos)
+- **Configurações → Descarregar backup** gera um ficheiro `.json` (texto legível, com produtos, vendas, comandas e núcleos)
   e *Restaurar backup* carrega-o de volta.
 - **iPhone**: instala a app no ecrã principal — o Safari pode apagar dados de sites não visitados há 7 dias,
   mas não os de apps instaladas. Mesmo assim, exporta o CSV / faz backup regularmente.
@@ -160,7 +167,7 @@ src/
   db/database.ts   dados em memória + persistência IndexedDB + normalização (schema)
   db/repo.ts       produtos, núcleos, categorias, vendas
   db/useDb.ts      hook React que re-executa queries quando a BD muda
-  lib/cartStore.ts     carrinho em curso (zustand, guardado em localStorage)
+  lib/comanda.ts   cálculos da comanda (linhas, desconto, pago e em falta)
   lib/sessionStore.ts  Atividade e Responsável (zustand, guardado em localStorage)
   lib/pricing.ts   motor de promoções
   lib/csv.ts       importação/exportação CSV

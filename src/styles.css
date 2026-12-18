@@ -772,7 +772,10 @@ label.button { flex-direction: row; align-items: center; }
 .search-row .search { flex: 1; min-width: 0; margin-bottom: 3px; }
 .filter-btn { display: inline-flex; align-items: center; gap: .4rem; flex: none; white-space: nowrap; margin: 3px; padding: .75rem .7rem; }
 .filter-btn.on { background: var(--yellow); color: var(--navy-deep); border-color: var(--yellow); }
+.filter-modal .filter-search { margin: 0 0 .5rem; width: calc(100% - 6px); font-size: 11px; padding: .65rem .7rem; }
 .filter-list { list-style: none; margin: 0 0 1rem; padding: 0; display: flex; flex-direction: column; }
+.cat-manager-filter { margin: .8rem 0; }
+.cat-manager-filter input { margin: 0; }
 .filter-list li { border-bottom: 2px dotted var(--border); }
 .filter-list label { flex-direction: row; align-items: center; gap: .8rem; padding: .85rem .2rem; font-size: 11px; cursor: pointer; }
 .filter-list input[type="checkbox"] { width: 20px; height: 20px; margin: 0; accent-color: var(--yellow); flex: none; }
@@ -860,3 +863,51 @@ div.card.piece.in-cart:hover { border-color: var(--yellow); }
   .size-row .chip-icon { grid-row: 1; grid-column: -2; min-width: 44px; min-height: 44px; }
 }
 .piece-form input.erro { border-color: var(--pink); }
+
+/* ---------- comandas abertas ---------- */
+.comandas-panel { padding-top: 1.2rem; }
+.comandas-panel h2 { position: static; margin: 0; padding: 0; background: none; border: none; width: auto; }
+.comandas-head { margin-bottom: .8rem; }
+.comandas-filter { display: flex; align-items: center; gap: .5rem; margin-bottom: .7rem; }
+.comandas-filter .comandas-search { flex: 1; min-width: 0; margin: 0; padding: .65rem .7rem; font-size: 11px; }
+.comandas-filter button { flex: none; }
+.comandas-list { display: flex; gap: .6rem; overflow-x: auto; padding: .2rem 3px .5rem; align-items: stretch; }
+.comanda-tab {
+  display: inline-flex; align-items: center; gap: .5rem; white-space: nowrap; flex: none;
+  padding: .55rem .7rem; margin: 0; border: 2px solid var(--border); background: var(--navy-deep); color: var(--text);
+}
+.comanda-tab:hover:not(:disabled) { background: var(--navy-light); color: var(--yellow); border-color: var(--yellow); }
+.comanda-tab.on { border-color: var(--yellow); background: var(--navy-light); color: var(--yellow); }
+.comanda-num { color: var(--orange); }
+.comanda-tab.on .comanda-num { color: var(--yellow); }
+.comanda-total { color: var(--green); }
+.comanda-tab .chip, .comanda-tab .badge { margin: 0; }
+.comanda-meta { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.comanda-meta strong { font-size: 12px; font-weight: 400; color: var(--yellow); }
+.comanda-meta .chip { margin: 0; }
+
+.comanda-saldos {
+  display: grid; grid-template-columns: 1fr auto; gap: .25rem .8rem;
+  margin-top: .7rem; padding-top: .6rem; border-top: 2px dotted var(--border); font-size: 10px;
+}
+.comanda-saldos strong { font-weight: 400; }
+.comanda-saldos .falta { color: var(--pink); }
+.comanda-saldos .pago { color: var(--green); }
+
+.pagamentos-list { border-top: 2px dotted var(--border); padding-top: .6rem; }
+.pagamentos-list h3 { font-size: 10px; font-weight: 400; margin: 0 0 .4rem; color: var(--muted); }
+.pagamentos-list ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: .25rem; }
+.pagamentos-list li { display: flex; justify-content: space-between; gap: .5rem; font-size: 9px; color: var(--muted); }
+.pagamentos-list li strong { color: var(--green); font-weight: 400; }
+
+/* comandas fechadas com valor em falta (Vendas) */
+.pendentes-panel { padding-top: 1.2rem; }
+.pendentes-panel h2 { position: static; margin: 0 0 .8rem; padding: 0; background: none; border: none; width: auto; }
+.pendentes-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: .5rem; }
+.pendentes-list li { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; padding-bottom: .5rem; border-bottom: 2px dotted var(--border); }
+.pendentes-list li:last-child { border-bottom: none; padding-bottom: 0; }
+.pendentes-list li strong { font-weight: 400; }
+.pendentes-list .falta { color: var(--pink); }
+.pendentes-list .chip { margin: 0; }
+
+

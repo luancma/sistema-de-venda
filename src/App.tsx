@@ -38,7 +38,7 @@ const isConfigUrl = () => window.location.hash.toLowerCase() === CONFIG_HASH
 
 /** 1.ª utilização: ainda não há nenhum dado. */
 const isFirstUse = (data: DbState) =>
-  !data.products.length && !data.transactions.length && !data.nucleos.length && !data.categorias.length
+  !data.products.length && !data.transactions.length && !data.comandas.length && !data.nucleos.length && !data.categorias.length
 
 const SESSAO_EM_FALTA = 'Preenche a Atividade e o Responsável (com letras ou números) para continuar.'
 

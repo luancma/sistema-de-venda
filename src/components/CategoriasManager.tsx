@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { useQuery } from '../db/useDb.ts'
 import { listCategorias, addCategorias, renameCategoria, removeCategoria } from '../db/repo.ts'
 import { similarGroups, parseCategorias } from '../lib/categorias.ts'
@@ -6,13 +6,23 @@ import ConfirmModal from './ConfirmModal.tsx'
 import { useToast } from './Toast.tsx'
 import TrashIcon from './TrashIcon.tsx'
 
+const PAGE = 120
+const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+
 /** Secção "Categorias" das Configurações: criar, renomear, juntar duplicadas e remover. */
 export default function CategoriasManager() {
   const toast = useToast()
   const cats = useQuery(listCategorias) // [[nome, nº produtos]]
-  const count = Object.fromEntries(cats)
-  const names = cats.map(([c]) => c)
-  const dupes = similarGroups(names)
+  const count = useMemo(() => Object.fromEntries(cats), [cats])
+  const names = useMemo(() => cats.map(([c]) => c), [cats])
+  const dupes = useMemo(() => similarGroups(names), [names])
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(PAGE)
+  const filtered = useMemo(() => {
+    const q = norm(query.trim())
+    return q ? cats.filter(([c]) => norm(c).includes(q)) : cats
+  }, [cats, query])
+  const shown = filtered.slice(0, limit)
   const [editing, setEditing] = useState<string | null>(null) // nome em edição
   const [draft, setDraft] = useState('')
   const [removing, setRemoving] = useState<string | null>(null)
@@ -70,13 +80,31 @@ export default function CategoriasManager() {
         </div>
       )}
 
+      {cats.length > 8 && (
+        <div className="row cat-manager-filter">
+          <input
+            className="grow"
+            value={query}
+            onChange={(e) => { setQuery(e.target.value); setLimit(PAGE) }}
+            placeholder="Filtrar categorias…"
+            aria-label="Filtrar categorias"
+          />
+          {query.trim() && <button type="button" onClick={() => { setQuery(''); setLimit(PAGE) }}>Limpar</button>}
+        </div>
+      )}
+
       <div className="by-nucleo">
-        {cats.map(([c, n]) =>
+        {shown.map(([c, n]) =>
           editing === c ? (
             <form key={c} className="chip chip-edit" onSubmit={rename}>
               <input autoFocus list="cat-names" value={draft} onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => e.key === 'Escape' && setEditing(null)} aria-label={`Novo nome para ${c}`} />
-              <datalist id="cat-names">{names.filter((x) => x !== c).map((x) => <option key={x} value={x} />)}</datalist>
+              <datalist id="cat-names">
+                {names
+                  .filter((x) => x !== c && (!draft.trim() || norm(x).includes(norm(draft.trim()))))
+                  .slice(0, 80)
+                  .map((x) => <option key={x} value={x} />)}
+              </datalist>
               <button className="small">OK</button>
               <button type="button" className="small" onClick={() => setEditing(null)}>Cancelar</button>
             </form>
@@ -93,7 +121,13 @@ export default function CategoriasManager() {
           ),
         )}
         {!cats.length && <span className="muted">Ainda não há categorias.</span>}
+        {cats.length > 0 && !filtered.length && <span className="muted">Nenhuma categoria encontrada.</span>}
       </div>
+      {filtered.length > shown.length && (
+        <button type="button" className="small" onClick={() => setLimit(limit + PAGE)}>
+          Mostrar mais ({filtered.length - shown.length} restantes)
+        </button>
+      )}
 
       {removing && (
         <ConfirmModal

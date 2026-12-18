@@ -1,17 +1,13 @@
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useQuery } from '../db/useDb.ts'
-import { listProductIds } from '../db/repo.ts'
-import { useCart } from '../lib/cartStore.ts'
+import { listComandasAbertas } from '../db/repo.ts'
 
-/** Nº de artigos no carrinho, mostrado no separador "Vender". */
+/** Nº de artigos nas comandas abertas, mostrado no separador "Vender". */
 export default function CartBadge() {
-  const items = useCart((s) => s.items)
-  const prune = useCart((s) => s.prune)
-  const ids = useQuery(listProductIds)
-  useEffect(() => prune(ids), [prune, ids])
+  const comandas = useQuery(listComandasAbertas)
   const count = useMemo(
-    () => Object.entries(items).reduce((s, [id, q]) => (ids.has(id) ? s + q : s), 0),
-    [items, ids],
+    () => comandas.reduce((s, c) => s + c.itens.reduce((n, i) => n + i.quantidade, 0), 0),
+    [comandas],
   )
   return count > 0 ? <span className="tab-count">{count}</span> : null
 }

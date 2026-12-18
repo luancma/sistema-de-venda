@@ -1,10 +1,11 @@
-import { db, write, uuid, normalizeProduct, normalizeTransaction } from './database.ts'
-import { priceCart, saleDiscount, allocateDiscount, formatEuro } from '../lib/pricing.ts'
+import { db, write, uuid, normalizeProduct, normalizeTransaction, normalizeComanda, normalizeComandaItem, normalizeComandaPagamento } from './database.ts'
+import { priceCart, saleDiscount, allocateDiscount, formatEuro, parseDecimal, toCents, fromCents } from '../lib/pricing.ts'
 import { parseCategorias, joinCategorias, replaceCategoria, countCategorias } from '../lib/categorias.ts'
 import { stockIlimitado, faltaStock } from '../lib/stock.ts'
 import { normTamanho, compareSizes, rotuloArtigo } from '../lib/pieces.ts'
+import { summarizeComanda, PAYMENT_METHODS } from '../lib/comanda.ts'
 import type { SaleDiscount } from '../lib/pricing.ts'
-import type { DiscountMode, Product, Transaction } from '../types.ts'
+import type { Comanda, DiscountMode, PaymentMethod, Product, Transaction } from '../types.ts'
 
 /** O que se pode gravar como produto (do formulário ou do CSV): números podem vir como texto. */
 export interface ProductInput {
@@ -36,6 +37,20 @@ export interface SaleInput {
   desconto?: { mode: DiscountMode; value: string | number } | null
 }
 
+export interface ComandaInput {
+  pessoa: string
+  nucleo?: string
+  responsavel?: string
+  atividade?: string
+  observacao?: string
+}
+
+export interface PaymentInput {
+  valor: number | string
+  metodo?: PaymentMethod | string
+  responsavel?: string
+}
+
 // ordem alfabética sem distinguir maiúsculas/minúsculas (como o antigo COLLATE NOCASE)
 const cmp = (a: unknown, b: unknown) => String(a).localeCompare(String(b), 'pt', { sensitivity: 'base' })
 // cópias: quem lê não altera os dados guardados por engano
@@ -46,6 +61,14 @@ export const listProducts = (): Product[] =>
   copy(db().products).sort((a, b) => cmp(a.nome, b.nome) || cmp(a.tamanho, b.tamanho))
 
 const findProduct = (id: string | null) => db().products.find((p) => p.id === id) ?? null
+
+/** Ao apagar um produto, tira-o das comandas abertas (o stock já não existe; as vendas fechadas ficam). */
+const pruneOpenComandaItems = (comandas: Comanda[], removedIds: Set<string>) => {
+  if (!removedIds.size) return
+  for (const c of comandas) {
+    if (c.status === 'aberta') c.itens = c.itens.filter((i) => !removedIds.has(i.produto_id))
+  }
+}
 
 const nullable = <T>(v: T | '' | undefined): T | null => (v === '' || v === undefined ? null : v)
 const cats = (v: unknown) => joinCategorias(Array.isArray(v) ? v : parseCategorias(v))
@@ -83,6 +106,7 @@ export const saveProduct = (p: ProductInput) =>
 export const deleteProduct = (id: string) =>
   write((s) => {
     s.products = s.products.filter((p) => p.id !== id)
+    pruneOpenComandaItems(s.comandas, new Set([id]))
   })
 
 /** Alterações em lote: só os campos definidos mudam; categorias juntam-se/tiram-se às de cada produto. */
@@ -123,6 +147,7 @@ export const deleteProducts = (ids: string[]) =>
     const sel = new Set(ids)
     const before = s.products.length
     s.products = s.products.filter((p) => !sel.has(p.id))
+    pruneOpenComandaItems(s.comandas, sel)
     return before - s.products.length
   })
 
@@ -188,7 +213,9 @@ export const savePiece = (piece: PieceInput, originalSkuPai?: string) =>
 export const deletePiece = (skuPai: string) =>
   write((s) => {
     const antes = s.products.length
+    const removed = new Set(s.products.filter((p) => p.sku_pai === skuPai).map((p) => p.id))
     s.products = s.products.filter((p) => p.sku_pai !== skuPai)
+    pruneOpenComandaItems(s.comandas, removed)
     return antes - s.products.length
   })
 
@@ -230,6 +257,12 @@ export const importProducts = (products: ProductInput[], mode: 'replace' | 'merg
         created++
       }
     }
+    if (mode === 'replace') {
+      const kept = new Set(s.products.map((p) => p.id))
+      const removed = new Set<string>()
+      for (const c of s.comandas) if (c.status === 'aberta') for (const i of c.itens) if (!kept.has(i.produto_id)) removed.add(i.produto_id)
+      pruneOpenComandaItems(s.comandas, removed)
+    }
     return { created, updated }
   })
 
@@ -268,6 +301,7 @@ export const renameNucleo = (from: string, to: string) =>
       t.nucleo = target
       vendas.add(t.venda_id)
     }
+    for (const c of s.comandas) if (c.nucleo === from) c.nucleo = target
     return vendas.size
   })
 
@@ -341,6 +375,258 @@ export const cancelSale = (vendaId: string) =>
     s.transactions = s.transactions.filter((t) => t.venda_id !== vendaId)
   })
 
+// ================= Comandas =================
+const copyComanda = (c: Comanda): Comanda => ({
+  ...c,
+  itens: c.itens.map((i) => ({ ...i })),
+  pagamentos: c.pagamentos.map((p) => ({ ...p })),
+})
+const findComanda = (id: string) => db().comandas.find((c) => c.id === id) ?? null
+const requireComanda = (id: string) => {
+  const c = findComanda(id)
+  if (!c) throw new Error('Comanda não encontrada.')
+  return c
+}
+const roundMoney = (v: number) => fromCents(toCents(v))
+const normalizeMetodo = (m: unknown): PaymentMethod => {
+  const s = String(m ?? '').trim() as PaymentMethod
+  return PAYMENT_METHODS.includes(s) ? s : 'Outro'
+}
+
+/** Todas as comandas (abertas, fechadas e canceladas), por número. */
+export const listComandas = (): Comanda[] =>
+  db().comandas.map(copyComanda).sort((a, b) => a.numero - b.numero)
+
+/** Comandas ainda em aberto, por número. */
+export const listComandasAbertas = (): Comanda[] =>
+  listComandas().filter((c) => c.status === 'aberta')
+
+export const getComanda = (id: string): Comanda | null => {
+  const c = findComanda(id)
+  return c ? copyComanda(c) : null
+}
+
+export const createComanda = (input: ComandaInput) =>
+  write((s) => {
+    const pessoa = (input.pessoa || '').trim()
+    if (!pessoa) throw new Error('Indica a pessoa da comanda.')
+    const numero = s.comandas.reduce((m, c) => Math.max(m, c.numero), 0) + 1
+    const comanda = normalizeComanda({
+      id: uuid(),
+      numero,
+      pessoa,
+      nucleo: (input.nucleo || '').trim(),
+      responsavel: (input.responsavel || '').trim(),
+      atividade: (input.atividade || '').trim(),
+      observacao: input.observacao || '',
+      status: 'aberta',
+      aberta_em: new Date().toISOString(),
+      fechada_em: null,
+      itens: [],
+      pagamentos: [],
+      desconto_mode: 'valor',
+      desconto_valor: '',
+    })
+    s.comandas.push(comanda)
+    return comanda.id
+  })
+
+/** Edita os dados gerais de uma comanda aberta. */
+export const updateComanda = (id: string, changes: { pessoa?: string; nucleo?: string; observacao?: string }) =>
+  write(() => {
+    const c = requireComanda(id)
+    if (c.status !== 'aberta') throw new Error('A comanda já está fechada.')
+    if (changes.pessoa !== undefined) {
+      const p = changes.pessoa.trim()
+      if (!p) throw new Error('Indica a pessoa da comanda.')
+      c.pessoa = p
+    }
+    if (changes.nucleo !== undefined) c.nucleo = changes.nucleo.trim()
+    if (changes.observacao !== undefined) c.observacao = changes.observacao
+  })
+
+/** Guarda o desconto em curso da comanda (valor, percentagem ou novo total). */
+export const setComandaDesconto = (id: string, mode: DiscountMode, value: string) =>
+  write(() => {
+    const c = requireComanda(id)
+    if (c.status !== 'aberta') throw new Error('A comanda já está fechada.')
+    c.desconto_mode = mode
+    c.desconto_valor = value
+  })
+
+/** Adiciona unidades de um produto à comanda e desconta já do stock. */
+export const addComandaItem = (comandaId: string, productId: string, quantidade = 1) =>
+  write((s) => {
+    const c = requireComanda(comandaId)
+    if (c.status !== 'aberta') throw new Error('A comanda já está fechada.')
+    const q = Math.max(1, Math.trunc(quantidade) || 1)
+    const p = s.products.find((x) => x.id === productId)
+    if (!p) throw new Error('Produto já não existe na base de dados.')
+    if (faltaStock(p, q) && !c.observacao.trim()) {
+      throw new Error(`Stock insuficiente: ${rotuloArtigo(p)} (restam ${Math.max(0, p.qtd)}). Escreve na Observação para vender acima do stock.`)
+    }
+    const item = c.itens.find((i) => i.produto_id === productId)
+    if (item) item.quantidade += q
+    else c.itens.push(normalizeComandaItem({ id: uuid(), produto_id: productId, quantidade: q, adicionado_em: new Date().toISOString() }))
+    if (!stockIlimitado(p)) p.qtd -= q
+  })
+
+/** Altera a quantidade de um artigo da comanda (mínimo 1), ajustando o stock. */
+export const setComandaItemQty = (comandaId: string, productId: string, quantidade: number) =>
+  write((s) => {
+    const c = requireComanda(comandaId)
+    if (c.status !== 'aberta') throw new Error('A comanda já está fechada.')
+    const item = c.itens.find((i) => i.produto_id === productId)
+    if (!item) throw new Error('Artigo não encontrado na comanda.')
+    const p = s.products.find((x) => x.id === productId)
+    if (!p) throw new Error('Produto já não existe na base de dados.')
+    const q = Math.max(1, Math.trunc(quantidade) || 1)
+    const delta = q - item.quantidade
+    if (delta > 0 && faltaStock(p, delta) && !c.observacao.trim()) {
+      throw new Error(`Stock insuficiente: ${rotuloArtigo(p)} (restam ${Math.max(0, p.qtd)}). Escreve na Observação para vender acima do stock.`)
+    }
+    if (delta !== 0 && !stockIlimitado(p)) p.qtd -= delta
+    item.quantidade = q
+  })
+
+/** Remove um artigo da comanda e devolve a quantidade ao stock. */
+export const removeComandaItem = (comandaId: string, productId: string) =>
+  write((s) => {
+    const c = requireComanda(comandaId)
+    if (c.status !== 'aberta') throw new Error('A comanda já está fechada.')
+    const item = c.itens.find((i) => i.produto_id === productId)
+    if (!item) return
+    const p = s.products.find((x) => x.id === productId)
+    if (p && !stockIlimitado(p)) p.qtd += item.quantidade
+    c.itens = c.itens.filter((i) => i.id !== item.id)
+  })
+
+/** Regista um pagamento (total ou parcial) na comanda; permitido também depois de fechada se houver saldo. */
+export const addComandaPagamento = (comandaId: string, input: PaymentInput) =>
+  write((s) => {
+    const c = requireComanda(comandaId)
+    if (c.status === 'cancelada') throw new Error('A comanda foi cancelada.')
+    const raw = parseDecimal(input.valor)
+    if (raw == null || raw <= 0) throw new Error('Valor do pagamento inválido.')
+    const valor = fromCents(toCents(raw))
+    let total: number
+    let pagoAntes: number
+    if (c.status === 'fechada') {
+      // depois de fechada, o total vem das linhas da venda (já não depende dos produtos atuais)
+      total = fromCents(s.transactions
+        .filter((t) => t.venda_id === c.id || t.comanda_id === c.id)
+        .reduce((sum, t) => sum + toCents(t.preco), 0))
+      pagoAntes = fromCents(c.pagamentos.reduce((sum, p) => sum + toCents(p.valor), 0))
+    } else {
+      const resumo = summarizeComanda(c, s.products)
+      if (resumo.discount.error) throw new Error(resumo.discount.error)
+      total = resumo.total
+      pagoAntes = resumo.pago
+    }
+    const emFaltaAntes = fromCents(Math.max(0, toCents(total) - toCents(pagoAntes)))
+    if (emFaltaAntes <= 0) throw new Error('A comanda não tem valor em falta.')
+    if (toCents(valor) > toCents(emFaltaAntes)) {
+      throw new Error(`O pagamento excede o valor em falta (${formatEuro(emFaltaAntes)}).`)
+    }
+    c.pagamentos.push(normalizeComandaPagamento({
+      id: uuid(),
+      valor,
+      metodo: normalizeMetodo(input.metodo),
+      data: new Date().toISOString(),
+      responsavel: (input.responsavel || c.responsavel || '').trim(),
+    }))
+    const pago = fromCents(toCents(pagoAntes) + toCents(valor))
+    const emFalta = fromCents(Math.max(0, toCents(total) - toCents(pago)))
+    return { pago, emFalta }
+  })
+
+/**
+ * Fecha a comanda: cria as linhas definitivas em `transactions` (sem voltar a mexer no stock,
+ * que já foi descontado ao adicionar os artigos). Pode fechar com valor em falta.
+ */
+export const fecharComanda = (comandaId: string) =>
+  write((s) => {
+    const c = requireComanda(comandaId)
+    if (c.status !== 'aberta') throw new Error('A comanda já está fechada.')
+    if (!c.itens.length) throw new Error('A comanda não tem artigos.')
+    const resumo = summarizeComanda(c, s.products)
+    if (resumo.lines.length !== c.itens.length) throw new Error('Um artigo da comanda já não existe na base de dados.')
+    if (resumo.discount.error) throw new Error(resumo.discount.error)
+    const shares = allocateDiscount(resumo.lines.map((l) => l.total), resumo.discount.desconto)
+    const info = describeDiscount(c.desconto_mode, resumo.discount)
+    const data = new Date().toISOString()
+    let totalCents = 0
+    resumo.lines.forEach((l, i) => {
+      const preco = roundMoney(l.total - shares[i])
+      totalCents += toCents(preco)
+      s.transactions.push(normalizeTransaction({
+        id: uuid(), venda_id: c.id, data, produto_id: l.product.id, sku: l.product.sku, sku_pai: l.product.sku_pai,
+        nome_produto: l.product.nome, cor: l.product.cor, tamanho: l.product.tamanho, quantidade: l.quantidade,
+        preco_unitario: l.unitario, desconto: l.desconto, preco,
+        promocao: l.product.promocao || (l.product.preco_especial != null ? 'PRECO_ESPECIAL' : null),
+        nome: c.pessoa, nucleo: c.nucleo, responsavel: c.responsavel, observacao: c.observacao,
+        desconto_venda: shares[i], desconto_info: info, atividade: c.atividade,
+        caixa_destino: l.product.caixa_destino, comanda_id: c.id, comanda_numero: c.numero,
+      }))
+    })
+    const total = fromCents(totalCents)
+    const emFalta = fromCents(Math.max(0, totalCents - toCents(resumo.pago)))
+    c.status = 'fechada'
+    c.fechada_em = data
+    return { vendaId: c.id, numero: c.numero, total, pago: resumo.pago, emFalta }
+  })
+
+/** Cancela a comanda (aberta ou já fechada), repondo o stock e apagando a venda associada. */
+export const cancelComanda = (comandaId: string) =>
+  write((s) => {
+    const c = requireComanda(comandaId)
+    if (c.status === 'cancelada') return
+    if (c.status === 'aberta') {
+      for (const item of c.itens) {
+        const p = s.products.find((x) => x.id === item.produto_id)
+        if (p && !stockIlimitado(p)) p.qtd += item.quantidade
+      }
+    } else {
+      const txs = s.transactions.filter((t) => t.venda_id === c.id || t.comanda_id === c.id)
+      for (const l of txs) {
+        const p = findProduct(l.produto_id)
+        if (p && !stockIlimitado(p)) p.qtd += l.quantidade
+      }
+      s.transactions = s.transactions.filter((t) => t.venda_id !== c.id && t.comanda_id !== c.id)
+    }
+    c.status = 'cancelada'
+    if (!c.fechada_em) c.fechada_em = new Date().toISOString()
+  })
+
+export interface ComandaPendente {
+  id: string
+  numero: number
+  pessoa: string
+  nucleo: string
+  fechada_em: string | null
+  total: number
+  pago: number
+  emFalta: number
+}
+
+/** Comandas já fechadas que ainda têm valor em falta, independentemente da data. */
+export function listComandasPendentes(): ComandaPendente[] {
+  const totals = new Map<string, number>()
+  for (const t of db().transactions) {
+    if (!t.comanda_id) continue
+    totals.set(t.comanda_id, (totals.get(t.comanda_id) ?? 0) + toCents(t.preco))
+  }
+  const out: ComandaPendente[] = []
+  for (const c of db().comandas) {
+    if (c.status !== 'fechada') continue
+    const total = fromCents(totals.get(c.id) ?? 0)
+    const pago = fromCents(c.pagamentos.reduce((sum, p) => sum + toCents(p.valor), 0))
+    const emFalta = fromCents(Math.max(0, toCents(total) - toCents(pago)))
+    if (emFalta > 0) out.push({ id: c.id, numero: c.numero, pessoa: c.pessoa, nucleo: c.nucleo, fechada_em: c.fechada_em, total, pago, emFalta })
+  }
+  return out.sort((a, b) => a.numero - b.numero)
+}
+
 /** Vendas entre duas datas locais (YYYY-MM-DD, inclusive), mais recentes primeiro. */
 export function listTransactions(fromDate: string, toDate: string): Transaction[] {
   const from = new Date(`${fromDate}T00:00:00`).toISOString()
@@ -397,10 +683,11 @@ export const renameCategoria = (from: string, to: string) =>
 export const removeCategoria = (name: string) => renameCategoria(name, '')
 
 // ================= Apagar dados (Configurações) =================
-/** 'vendas' apaga só as vendas (o stock não é reposto); 'tudo' apaga produtos, vendas e núcleos. */
+/** 'vendas' apaga só as vendas e comandas (o stock não é reposto); 'tudo' apaga produtos, vendas, comandas e núcleos. */
 export const wipeData = (what: 'vendas' | 'tudo') =>
   write((s) => {
     s.transactions = []
+    s.comandas = []
     if (what === 'tudo') { s.products = []; s.nucleos = []; s.categorias = [] }
   })
 

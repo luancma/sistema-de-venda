@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { updateProducts, type ProductBatch } from '../db/repo.ts'
 import { parseMoney } from '../lib/csv.ts'
 import { PROMO_PRESETS } from '../lib/pricing.ts'
@@ -29,7 +29,7 @@ export default function ProductBatchModal({ products, allCats, onClose, onDone }
   const [add, setAdd] = useState<string[]>([])
   const [draft, setDraft] = useState('')
   const [remove, setRemove] = useState<string[]>([])
-  const usadas = countCategorias(products) // categorias dos selecionados, com quantos as têm
+  const usadas = useMemo(() => countCategorias(products), [products]) // categorias dos selecionados, com quantos as têm
 
   async function submit(e: FormEvent) {
     e.preventDefault()
